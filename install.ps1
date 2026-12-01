@@ -75,6 +75,12 @@ try {
     Pop-Location
 }
 
+Write-Step "限制資料目錄權限（僅本人、SYSTEM、系統管理員；不需要管理員權限）"
+$DataDir = if ($env:AISECC_DATA_DIR) { $env:AISECC_DATA_DIR } else { Join-Path $Root "data" }
+# Locale-independent SIDs: *S-1-5-18 = SYSTEM, *S-1-5-32-544 = Administrators. The API token lives here.
+icacls $DataDir /inheritance:r /grant:r "$($env:USERNAME):(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "無法設定資料目錄權限（icacls 失敗）" }
+
 Write-Step "初始化資料庫"
 Push-Location (Join-Path $Root "backend")
 try {

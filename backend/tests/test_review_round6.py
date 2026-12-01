@@ -90,7 +90,7 @@ def test_env_change_revokes_approval_and_hides_token(client: TestClient, tmp_pat
     root = tmp_path / "envproj"
     (root / "tests").mkdir(parents=True)
     (root / "tests" / "test_env.py").write_text(
-        "import os\n\ndef test_env():\n    print('TOKEN=' + os.environ.get('GITHUB_TOKEN', 'absent'))\n",
+        "import os\n\ndef test_env():\n    print('ENV=' + ('present' if os.environ.get('GITHUB_TOKEN') else 'absent'))\n",
         encoding="utf-8")
     pid = client.post("/api/projects", json={"path": str(root)}).json()["id"]
     body = {"framework": "pytest", "argv": [sys.executable, "-m", "pytest", "-s", "tests"], "cwd": "."}
@@ -106,11 +106,11 @@ def test_env_change_revokes_approval_and_hides_token(client: TestClient, tmp_pat
         return client.get(f"/api/jobs/{jid}/log").json()["text"]
 
     approve()
-    assert "TOKEN=absent" in run_log()
+    assert "ENV=absent" in run_log()
     client.put(f"/api/projects/{pid}/test-commands/t", json=body | {"extra_env_names": ["GITHUB_TOKEN"]})
     assert client.post(f"/api/projects/{pid}/test-runs", json={"command_key": "t"}).status_code == 403
     approve()
-    assert "TOKEN=tok-123" in run_log()
+    assert "ENV=present" in run_log()
 
 
 def test_test_output_redacted_in_log(client: TestClient, tmp_path: Path) -> None:  # noqa: F811

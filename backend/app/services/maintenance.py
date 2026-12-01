@@ -183,6 +183,14 @@ def apply_retention(settings: Settings, now: datetime | None = None, dry_run: bo
         # generating proposals own their workspace too (mtime alone is unreliable after a clone).
         keep_ws = _norm_paths(p.workspace_path for p in s.query(RepairProposal).filter(
             RepairProposal.status.in_(("validated", "generating"))))
+    # Repair backups hold full original files (possibly with secrets): drop them once reverted/rejected,
+    # or after retention when applied (the revert window is then over).
+    with read_session() as s:
+        backup_rows = [(r.id, r.backup_path) for r in s.query(RepairProposal).filter(
+            RepairProposal.backup_path.isnot(None),
+            (RepairProposal.status.in_(("reverted", "rejected")))
+            | ((RepairProposal.status == "applied") & (RepairProposal.applied_at < cutoff)))]
+    backup_dirs = [Path(bp) for _, bp in backup_rows if bp and Path(bp).is_dir()]
     orphan_ws = [d for d in settings.workspaces_dir.glob("repair-*")
                  if _norm(d) not in keep_ws and d.stat().st_mtime < (now - timedelta(days=1)).replace(
                      tzinfo=UTC).timestamp()] if settings.workspaces_dir.is_dir() else []
@@ -191,7 +199,8 @@ def apply_retention(settings: Settings, now: datetime | None = None, dry_run: bo
     files = [f for f in files if f.is_file()]
     dirs = [d for d in (settings.reports_dir / "tests" / str(rid) for rid in old_runs) if d.is_dir()] + orphan_ws
     counts = {"jobs": len(old_jobs), "scans": len(old_scans), "test_runs": len(old_runs),
-              "repairs": len(old_repairs), "audit_logs": len(old_audit), "files": len(files) + len(dirs)}
+              "repairs": len(old_repairs), "audit_logs": len(old_audit), "files": len(files) + len(dirs),
+              "repair_backups": len(backup_dirs)}
     if dry_run:
         return counts
     for f in files:
@@ -199,7 +208,11 @@ def apply_retention(settings: Settings, now: datetime | None = None, dry_run: bo
     for d in dirs:
         # Directory contents may be written by project code (test reports): never follow links.
         workspace.safe_rmtree(d, settings.data_dir)
+    for d in backup_dirs:
+        workspace.safe_rmtree(d, settings.backups_dir)
     with write_session() as s:
+        for rid, _ in backup_rows:
+            s.get(RepairProposal, rid).backup_path = None
         for model, ids in ((Scan, old_scans), (TestRun, old_runs), (RepairProposal, old_repairs),
                            (Job, [j for j, _ in old_jobs]), (AuditLog, old_audit)):
             for start in range(0, len(ids), 500):

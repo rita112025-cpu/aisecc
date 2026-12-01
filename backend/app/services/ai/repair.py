@@ -127,7 +127,8 @@ def generate(proposal_id: int, ctx: JobContext, provider_factory: ProviderFactor
             prompt = build_prompt(path=target, file_text=file_text, line=meta.get("line"), issue=issue,
                                   instruction=instruction, previous_error=error)
             raw = provider.generate(prompt)
-            _update(proposal_id, raw_response=raw[:100_000])
+            # Stored masked: the model may echo or invent secret-looking text; parsing still uses `raw`.
+            _update(proposal_id, raw_response=redact(raw, set())[:100_000])
             ctx.check_cancelled()
             try:
                 parsed = parse_response(raw)
@@ -266,6 +267,8 @@ def revert(proposal_id: int) -> dict[str, Any]:
             raise RepairError("修復建議不存在")
         root = Path(s.get(Project, p.project_id).path)
         files, status, backup = list(p.files or []), p.status, p.backup_path
+    if status == "applied" and not backup:
+        raise RepairError("備份已依資料保存期限清除，無法復原；請以版本控制還原")
     if status != "applied" or not backup:
         raise RepairError("只有已套用的建議可以復原")
     changed = [f["path"] for f in files if patch.file_sha(resolve_inside(root, f["path"])) != f["after_sha256"]]

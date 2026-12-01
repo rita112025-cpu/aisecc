@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,9 +21,20 @@ class Rule:
     # Index of the regex group holding the secret value.
     group: int = 0
     min_entropy: float = 0.0
+    # Optional extra check on the captured value (e.g. unquoted assignments must look like a secret).
+    accept: Callable[[str], bool] | None = None
+
+
+def _looks_like_secret(value: str) -> bool:
+    """Unquoted assignments are common in code (`token = Tokenizer(`): require a digit or real length."""
+    return any(ch.isdigit() for ch in value) or len(value) >= 16
 
 
 RULES = (
+    # Whole PEM block first: the single-line rule below would otherwise hide the BEGIN line the block needs.
+    Rule("pem-private-key-block",
+         re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "high",
+         "私鑰區塊（整段）"),
     Rule("private-key", re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"), "high",
          "私鑰內容"),
     Rule("aws-access-key", re.compile(r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b"), "high", "AWS Access Key ID", 1),
@@ -35,6 +47,14 @@ RULES = (
     Rule("connection-string-password",
          re.compile(r"(?i)\b(?:[a-z][a-z0-9+.-]*)://[^\s:/@'\"]+:([^\s@'\"]{4,})@"), "high",
          "連線字串含密碼", 1),
+    # Unquoted key/value forms: YAML `password: X`, .env `DB_PASSWORD=X`, ini, ADO.NET `Password=X;`,
+    # Azure `AccountKey=...==`. The value stops at quotes, separators, parentheses and whitespace.
+    Rule("unquoted-secret-assignment",
+         re.compile(r"""(?i)\b[\w.-]*(?:password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|"""
+                    r"""client_?secret|accountkey|sharedaccesskey|auth)[\w.-]*\s*[:=]\s*([^\s'";,()]{6,})"""),
+         "medium", "疑似未加引號的密碼/金鑰", 1, 0.0, _looks_like_secret),
+    Rule("bearer-token",
+         re.compile(r"(?i)\bbearer\s+([A-Za-z0-9._~+/-]{16,}=*)"), "medium", "Bearer 權杖", 1),
     Rule("hardcoded-password",
          # Key names containing the keyword anywhere (API_TOKEN, db_password, "clientSecret": ...).
          re.compile(r"""(?i)\b[\w.-]*(?:password|passwd|pwd|secret|token|api_?key)\w*['"]?"""
@@ -88,6 +108,8 @@ def _mask_match(m: re.Match[str], rule: Rule) -> str:
     value = m.group(rule.group)
     if rule.group and PLACEHOLDER.match(value):
         return m.group(0)
+    if rule.accept is not None and not rule.accept(value):
+        return m.group(0)
     start, end = m.start(rule.group) - m.start(), m.end(rule.group) - m.start()
     whole = m.group(0)
     return whole[:start] + mask(value) + whole[end:]
@@ -106,6 +128,8 @@ def scan_secrets(index: SourceIndex) -> tuple[list[RawFinding], set[str]]:
                 for m in rule.pattern.finditer(line):
                     value = m.group(rule.group)
                     if rule.group and PLACEHOLDER.match(value):
+                        continue
+                    if rule.accept is not None and not rule.accept(value):
                         continue
                     if rule.min_entropy and shannon_entropy(value) < rule.min_entropy:
                         continue

@@ -15,6 +15,7 @@ from app import __version__
 from app.config import Settings, get_settings, set_active_settings
 from app.db import DatabaseBusyError, dispose_engine, init_engine
 from app.migrate import upgrade_db
+from app.services.access import TOKEN_HEADER, is_valid, load_or_create_token
 from app.services.jobs import DuplicateJobError, JobManager
 from app.services.maintenance import apply_retention, recover_records
 
@@ -62,6 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         recover_records(settings)
         app.state.jobs = manager
         app.state.settings = settings
+        app.state.api_token = load_or_create_token(settings.data_dir / ".token")
         try:
             apply_retention(settings)
         except Exception:  # noqa: BLE001 - retention must never block startup
@@ -80,6 +82,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             origin = request.headers.get("origin")
             if origin and (urlparse(origin).hostname or "") not in LOCAL_HOSTS:
                 return _secure(JSONResponse({"detail": "拒絕跨站請求"}, status_code=403), request)
+        # Every API call except the version probe needs the local access token (see services/access.py).
+        if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+            if not is_valid(request.headers.get(TOKEN_HEADER), request.app.state.api_token):
+                return _secure(JSONResponse({"detail": "需要存取權杖：請使用 start.ps1 開啟本系統"},
+                                            status_code=401), request)
         return _secure(await call_next(request), request)
 
     @app.exception_handler(DatabaseBusyError)

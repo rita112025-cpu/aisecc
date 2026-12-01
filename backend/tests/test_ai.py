@@ -125,6 +125,9 @@ def ai_client(settings, git_repo: Path):  # noqa: ANN001, ANN201
 
     app = create_app(settings.model_copy(update={"frontend_dist": settings.data_dir / "none"}))
     with TestClient(app, base_url="http://127.0.0.1") as c:
+        from app.services.access import TOKEN_HEADER
+
+        c.headers[TOKEN_HEADER] = app.state.api_token
         c.app = app
         pid = c.post("/api/projects", json={"path": str(git_repo)}).json()["id"]
         yield c, pid, git_repo

@@ -1,5 +1,31 @@
 /** Thin fetch wrapper: JSON in/out, Chinese error messages, no silent failures. */
 
+const TOKEN_KEY = "aisecc-token";
+const TOKEN_HEADER = "X-AISECC-Token";
+
+function readStoredToken(): string | null {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null; // storage blocked (private mode): requests will get a 401 with a clear message
+  }
+}
+
+/**
+ * start.ps1 opens the browser at `/#t=<token>`. The fragment is never sent to the server; move the token
+ * into sessionStorage and remove it from the address bar so it does not stay in history.
+ */
+export function captureTokenFromFragment(): void {
+  const match = /[#&]t=([^&]+)/.exec(window.location.hash);
+  if (!match) return;
+  try {
+    sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
+  } catch {
+    // Without storage the token cannot be kept; the 401 message tells the user to restart via start.ps1.
+  }
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -19,15 +45,20 @@ function detailOf(body: unknown, status: number): string {
     }
   }
   if (status === 0) return "無法連線到後端服務，請確認已執行 start.ps1";
+  if (status === 401) return "需要存取權杖：請使用 start.ps1 開啟本系統";
   return `請求失敗（HTTP ${status}）`;
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const token = readStoredToken();
+  if (token) headers[TOKEN_HEADER] = token;
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

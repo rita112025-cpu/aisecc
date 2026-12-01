@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,9 +24,23 @@ function makeProject(): { root: string; name: string } {
   return { root, name };
 }
 
+/** The backend writes a per-install access token to data/.token; the E2E backend uses the same file. */
+async function withAccessToken(page: Page) {
+  const dataDir = process.env.AISECC_E2E_DATA;
+  if (!dataDir) throw new Error("AISECC_E2E_DATA is not set; playwright.config.ts should provide it");
+  const token = readFileSync(path.join(dataDir, ".token"), "utf-8").trim();
+  await page.addInitScript((t: string) => {
+    try { sessionStorage.setItem("aisecc-token", t); } catch { /* storage unavailable */ }
+  }, token);
+}
+
 async function noErrors(page: Page) {
   await expect(page.getByRole("alert")).toHaveCount(0);
 }
+
+test.beforeEach(async ({ page }) => {
+  await withAccessToken(page);
+});
 
 const PAGES: [string, string][] = [
   ["/", "總覽 Dashboard"], ["/projects", "專案管理"], ["/scans", "程式碼掃描"], ["/security", "安全風險"],

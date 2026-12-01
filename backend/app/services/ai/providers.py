@@ -52,19 +52,46 @@ class OllamaProvider:
     name = "ollama"
     external = False
 
-    def __init__(self, base_url: str, model: str, timeout: float, transport: httpx.BaseTransport | None = None):
+    def __init__(self, base_url: str, model: str, timeout: float, transport: httpx.BaseTransport | None = None,
+                 allow_cloud: bool = False):
         if not is_local_url(base_url):
             raise AINotConfigured("Ollama 位址必須是本機")
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
         self._transport = transport
+        # Newer Ollama can serve "-cloud" models: the address is local but the prompt leaves the machine.
+        self.allow_cloud = allow_cloud
 
     def _client(self) -> httpx.Client:
         return httpx.Client(base_url=self.base_url, timeout=self.timeout, transport=self._transport,
                             trust_env=False, follow_redirects=False)
 
+    def is_cloud_model(self) -> bool:
+        """True when the model is served from a remote host (by name or by /api/show metadata)."""
+        name = self.model.lower()
+        if "-cloud" in name or ":cloud" in name:
+            return True
+        try:
+            with self._client() as c:
+                r = c.post("/api/show", json={"model": self.model}, timeout=10)
+        except httpx.HTTPError:
+            return False  # unreachable: generate() reports the connection error itself
+        if r.status_code != 200:
+            return False
+        try:
+            meta = r.json()
+        except ValueError:
+            return False
+        return any("remote" in str(k).lower() and v for k, v in meta.items())
+
+    def _ensure_local(self) -> None:
+        if not self.allow_cloud and self.is_cloud_model():
+            raise AIError(f"模型 {self.model} 是 Ollama 雲端模型，會將程式碼送往雲端；"
+                          "請改用本機模型，或在系統設定明確允許外部 AI")
+
     def generate(self, prompt: str) -> str:
+        self._ensure_local()  # refuse before any prompt is sent
         body = {"model": self.model, "prompt": prompt, "stream": False, "format": "json",
                 "options": {"temperature": 0.1}}
         try:
@@ -133,7 +160,8 @@ def build_provider(settings: AppSettings, transport: httpx.BaseTransport | None 
     if settings.ai_provider == "ollama":
         if not settings.ollama_model:
             raise AINotConfigured("尚未設定 Ollama 模型名稱")
-        return OllamaProvider(settings.ollama_url, settings.ollama_model, settings.ai_timeout_sec, transport)
+        return OllamaProvider(settings.ollama_url, settings.ollama_model, settings.ai_timeout_sec, transport,
+                              allow_cloud=settings.allow_external_ai)
     if settings.ai_provider == "openai_compatible":
         if not settings.external_ai_base_url or not settings.external_ai_model:
             raise AINotConfigured("尚未設定外部 AI 位址或模型")

@@ -21,6 +21,14 @@ $DataDir = if ($env:AISECC_DATA_DIR) { $env:AISECC_DATA_DIR } else { Join-Path $
 $LogDir = Join-Path $DataDir "logs"
 $Url = "http://127.0.0.1:$Port"
 
+# The access token goes in the URL fragment: browsers never send it to the server, and the frontend
+# moves it into sessionStorage. It is read only when opening the browser, never printed.
+function Get-OpenUrl {
+    $tokenFile = Join-Path $DataDir ".token"
+    $token = if (Test-Path $tokenFile) { (Get-Content $tokenFile -Raw).Trim() } else { "" }
+    return "$Url/#t=$token"
+}
+
 function Fail([string]$Text) {
     Write-Host "[錯誤] $Text" -ForegroundColor Red
     Write-Host "請參考 TROUBLESHOOTING.md。" -ForegroundColor Yellow
@@ -34,7 +42,7 @@ if (Test-Path $PidFile) {
     $old = Get-Content $PidFile -ErrorAction SilentlyContinue
     if ($old -and (Get-Process -Id $old -ErrorAction SilentlyContinue)) {
         Write-Host "已在執行中（PID $old）：$Url" -ForegroundColor Yellow
-        if (-not $NoBrowser) { Start-Process $Url }
+        if (-not $NoBrowser) { Start-Process (Get-OpenUrl) }
         exit 0
     }
     Remove-Item $PidFile -Force
@@ -70,4 +78,4 @@ if (-not $ready) {
 
 Write-Host "已啟動：$Url" -ForegroundColor Green
 Write-Host "停止服務：.\stop.ps1；記錄檔：$LogDir"
-if (-not $NoBrowser) { Start-Process $Url }
+if (-not $NoBrowser) { Start-Process (Get-OpenUrl) }

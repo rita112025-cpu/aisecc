@@ -9,12 +9,14 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.services.access import TOKEN_HEADER
 
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
     app = create_app(settings.model_copy(update={"frontend_dist": settings.data_dir / "no-dist"}))
     with TestClient(app, base_url="http://127.0.0.1:8765") as c:
+        c.headers[TOKEN_HEADER] = app.state.api_token
         yield c
 
 
@@ -149,9 +151,12 @@ def test_cancel_unknown_and_finished_job(client: TestClient, git_repo: Path) -> 
 def test_jobs_survive_app_restart(settings: Settings, git_repo: Path) -> None:
     app = create_app(settings)
     with TestClient(app, base_url="http://127.0.0.1") as c:
+        c.headers[TOKEN_HEADER] = app.state.api_token
         pid = c.post("/api/projects", json={"path": str(git_repo)}).json()["id"]
         jid = c.post(f"/api/projects/{pid}/scan").json()["job_id"]
         wait_job(c, jid)
-    with TestClient(create_app(settings), base_url="http://127.0.0.1") as c:
+    app2 = create_app(settings)
+    with TestClient(app2, base_url="http://127.0.0.1") as c:
+        c.headers[TOKEN_HEADER] = app2.state.api_token
         assert c.get(f"/api/jobs/{jid}").json()["status"] == "succeeded"
         assert len(c.get("/api/scans").json()) == 1
